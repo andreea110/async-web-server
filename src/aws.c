@@ -57,6 +57,19 @@ static enum resource_type connection_get_resource_type(struct connection *conn)
 	/* TODO: Get resource type depending on request path/filename. Filename should
 	 * point to the static or dynamic folder.
 	 */
+	if(conn->have_path == 0){
+		return RESOURCE_TYPE_NONE;
+	}
+
+	if(strncmp(conn->request_path, "/static/", 8) == 0){
+		memcpy(conn->filename, AWS_DOCUMENT_ROOT, strlen(AWS_DOCUMENT_ROOT));
+		int len = strlen(conn->request_path) - 1;
+		memcpy(conn->filename + strlen(AWS_DOCUMENT_ROOT),
+			conn->request_path + 1, len);
+		conn->filename[strlen(AWS_DOCUMENT_ROOT) + len] = '\0';
+
+		return RESOURCE_TYPE_STATIC;
+	}
 	return RESOURCE_TYPE_NONE;
 }
 
@@ -103,6 +116,8 @@ void handle_new_connection(void)
 	w_epoll_add_ptr_in(epollfd, connectfd, conn);
 
 	/* TODO: Initialize HTTP_REQUEST parser. */
+	http_parser_init(&conn->request_parser, HTTP_REQUEST);
+	conn->request_parser.data = conn;
 }
 
 void receive_data(struct connection *conn)
@@ -110,12 +125,36 @@ void receive_data(struct connection *conn)
 	/* TODO: Receive message on socket.
 	 * Store message in recv_buffer in struct connection.
 	 */
+	char addr = conn->recv_buffer + conn->recv_len;
+
+	int len = BUFSIZ - conn->recv_len;
+
+	int rc = recv(conn->sockfd, addr, len, 0);
+
+	if(rc <= 0){
+		conn->state = STATE_CONNECTION_CLOSED;
+		return;
+	}
+
+	if(rc > 0){
+		conn->state = STATE_RECEIVING_DATA;
+		conn->recv_len += rc;
+	}
+
 }
 
 int connection_open_file(struct connection *conn)
 {
 	/* TODO: Open file and update connection fields. */
-
+	int fd = open(conn->filename, O_RDONLY);
+	if(fd >= 0){
+		conn->file_pos = 0;
+		conn->fd = fd;
+		struct stat info;
+		fstat(fd, &info);
+		conn->file_size = info.st_size;
+		return 0;
+	}
 	return -1;
 }
 
