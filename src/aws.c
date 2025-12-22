@@ -64,7 +64,9 @@ static enum resource_type connection_get_resource_type(struct connection *conn)
 struct connection *connection_create(int sockfd)
 {
 	/* TODO: Initialize connection structure on given socket. */
-	return NULL;
+	struct connection *conn = calloc(1, sizeof(struct conn *));
+	conn->sockfd = sockfd;
+	return conn;
 }
 
 void connection_start_async_io(struct connection *conn)
@@ -82,14 +84,23 @@ void connection_remove(struct connection *conn)
 void handle_new_connection(void)
 {
 	/* TODO: Handle a new connection request on the server socket. */
+	int connectfd;
+	struct connection *conn;
+
 
 	/* TODO: Accept new connection. */
+	connectfd = accept(listenfd, NULL, NULL);
 
 	/* TODO: Set socket to be non-blocking. */
+	int old_flags = fcntl(connectfd, F_GETFL, 0);
+	int new_flags = old_flags | O_NONBLOCK;
+	fcntl(connectfd, F_SETFL, new_flags);
 
 	/* TODO: Instantiate new connection handler. */
+	conn = connection_create(connectfd);
 
 	/* TODO: Add socket to epoll. */
+	w_epoll_add_ptr_in(epollfd, connectfd, conn);
 
 	/* TODO: Initialize HTTP_REQUEST parser. */
 }
@@ -196,12 +207,18 @@ int main(void)
 	int rc;
 
 	/* TODO: Initialize asynchronous operations. */
+	io_setup(256, &ctx);
 
 	/* TODO: Initialize multiplexing. */
+	epollfd = w_epoll_create();
+	DIE(epollfd < 0, "epoll_create");
 
 	/* TODO: Create server socket. */
+	listenfd = tcp_create_listener(AWS_LISTEN_PORT, DEFAULT_LISTEN_BACKLOG);
 
 	/* TODO: Add server socket to epoll object*/
+	rc = w_epoll_add_fd_in(epollfd, listenfd);
+	DIE(rc < 0, "epoll_ctl");
 
 	/* Uncomment the following line for debugging. */
 	// dlog(LOG_INFO, "Server waiting for connections on port %d\n", AWS_LISTEN_PORT);
@@ -211,11 +228,19 @@ int main(void)
 		struct epoll_event rev;
 
 		/* TODO: Wait for events. */
+		w_epoll_wait_infinite(epollfd, &rev);
 
 		/* TODO: Switch event types; consider
 		 *   - new connection requests (on server socket)
 		 *   - socket communication (on connection sockets)
 		 */
+		if(rev.data.fd == listenfd){
+			handle_new_connection();
+		} else {
+			handle_client(rev.events, (struct connection *)rev.data.ptr);
+		}
+		
+
 	}
 
 	return 0;
