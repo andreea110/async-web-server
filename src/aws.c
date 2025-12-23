@@ -209,7 +209,25 @@ int parse_header(struct connection *conn)
 enum connection_state connection_send_static(struct connection *conn)
 {
 	/* TODO: Send static data using sendfile(2). */
-	return STATE_NO_STATE;
+	if(conn->send_pos < conn->send_len){
+		int ret = connection_send_data(conn);
+		if(ret < 0){
+			return STATE_CONNECTION_CLOSED;
+		}
+		if(conn->send_pos < conn->send_len){
+			return STATE_SENDING_HEADER;
+		}
+	}
+	ssize_t ret = sendfile(conn->sockfd, conn->fd, 
+		&conn->file_pos, conn->file_size - conn->file_pos);
+
+	if(ret >= 0){
+		if(conn->file_pos == conn->file_size){
+			return STATE_DATA_SENT;
+		}
+		return STATE_SENDING_DATA;
+	}
+	return STATE_CONNECTION_CLOSED;
 }
 
 int connection_send_data(struct connection *conn)
@@ -218,6 +236,21 @@ int connection_send_data(struct connection *conn)
 	/* TODO: Send as much data as possible from the connection send buffer.
 	 * Returns the number of bytes sent or -1 if an error occurred
 	 */
+	if(conn->send_pos == conn->send_len)
+		return 0;
+	int ret = send(conn->sockfd, conn->send_buffer + conn->send_pos, conn->send_len - conn->send_pos, 0);
+
+	if(ret > 0){
+		conn->send_pos += ret;
+		return ret;
+	}
+	if(ret == 0)
+		return -1;
+	if(ret < 0) {
+		if(errno == EAGAIN || errno == EWOULDBLOCK) {
+			return 0;
+		} 
+	}
 	return -1;
 }
 
