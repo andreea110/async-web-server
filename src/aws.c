@@ -93,7 +93,16 @@ static enum resource_type connection_get_resource_type(struct connection *conn)
 		conn->filename[strlen(AWS_DOCUMENT_ROOT) + len] = '\0';
 
 		return RESOURCE_TYPE_STATIC;
+	} else if (strncmp(conn->request_path, "/dynamic/", 9) == 0){
+		memcpy(conn->filename, AWS_DOCUMENT_ROOT, strlen(AWS_DOCUMENT_ROOT));
+		int len = strlen(conn->request_path) - 1;
+		memcpy(conn->filename + strlen(AWS_DOCUMENT_ROOT),
+			conn->request_path + 1, len);
+		conn->filename[strlen(AWS_DOCUMENT_ROOT) + len] = '\0';
+
+		return RESOURCE_TYPE_DYNAMIC;
 	}
+
 	return RESOURCE_TYPE_NONE;
 }
 
@@ -113,6 +122,18 @@ void connection_start_async_io(struct connection *conn)
 	/* TODO: Start asynchronous operation (read from file).
 	 * Use io_submit(2) & friends for reading data asynchronously.
 	 */
+	int evfd = eventfd(0, EFD_NONBLOCK);
+	conn->eventfd = evfd;
+	size_t to_read = conn->file_size - conn->file_pos;
+	if(to_read > BUFSIZ)
+		to_read = BUFSIZ;
+	io_prep_pread(&conn->iocb, conn->fd, conn->send_buffer, to_read, conn->file_pos);
+	io_set_eventfd(&conn->iocb, conn->eventfd);
+	conn->piocb[0] = &conn->iocb;
+	io_submit(ctx, 1, conn->piocb);
+	w_epoll_add_ptr_in(epollfd, conn->eventfd, conn);
+	conn->state = STATE_ASYNC_ONGOING;
+
 }
 
 void connection_remove(struct connection *conn)
@@ -212,6 +233,18 @@ void connection_complete_async_io(struct connection *conn)
 	/* TODO: Complete asynchronous operation; operation returns successfully.
 	 * Prepare socket for sending.
 	 */
+	struct io_event events;
+	int n = io_getevents(ctx, 1, 1, &events, NULL);
+	if(n > 0) {
+	int read_bytes = events.res;
+	conn->async_read_len = read_bytes;
+	conn->send_pos = 0;
+	conn->send_len = read_bytes;
+	w_epoll_remove_ptr(epollfd, conn->eventfd, conn);
+	close(conn->eventfd);
+	conn->state = STATE_SENDING_DATA;
+	w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+	}
 }
 
 int parse_header(struct connection *conn)
@@ -305,6 +338,47 @@ int connection_send_dynamic(struct connection *conn)
 	/* TODO: Read data asynchronously.
 	 * Returns 0 on success and -1 on error.
 	 */
+	//send header
+	if(conn->state == STATE_SENDING_HEADER && conn->send_pos < conn->send_len){
+		int ret = connection_send_data(conn);
+		if(ret < 0){
+			return -1;
+		}
+		if(conn->send_pos < conn->send_len){
+			return 0;
+		}
+		// header sent, wait for async data
+		conn->state = STATE_SENDING_DATA;
+		return 0;
+	}
+
+	// send data
+	if(conn->async_read_len > 0){
+		int ret = connection_send_data(conn);
+		if(ret < 0){
+			return -1;
+		}
+		if(conn->send_pos < conn->send_len){
+			conn->state = STATE_SENDING_DATA;
+			return 0;
+		}
+
+		// update file position
+		conn->file_pos += conn->async_read_len;
+		conn->send_len = 0;
+		conn->send_pos = 0;
+		conn->async_read_len = 0;
+
+		if(conn->file_pos < conn->file_size){
+			connection_start_async_io(conn);
+			return 0;
+		}
+		
+
+		conn->state = STATE_DATA_SENT;
+		return 0;
+	}
+
 	return 0;
 }
 
@@ -353,10 +427,19 @@ void handle_input(struct connection *conn)
 				} 
 		}
 
-		connection_prepare_send_404(conn);
-		conn->state = STATE_SENDING_404;
-		w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+		if(conn->res_type == RESOURCE_TYPE_DYNAMIC) {
+			if(connection_open_file(conn) == 0) {
+				connection_prepare_send_reply_header(conn);
+				connection_start_async_io(conn);
+				break;
+			} 
+		}
 		break;
+	
+	case STATE_ASYNC_ONGOING:
+		connection_complete_async_io(conn);
+		break;
+
 	default:
 		printf("shouldn't get here %d\n", conn->state);
 	}
@@ -373,6 +456,8 @@ void handle_output(struct connection *conn)
 		case STATE_SENDING_DATA:
 			if(conn->res_type == RESOURCE_TYPE_STATIC)
 				conn->state = connection_send_static(conn);
+			else if(conn->res_type == RESOURCE_TYPE_DYNAMIC)
+				connection_send_dynamic(conn);
 			break;
 
 		case STATE_SENDING_404:
