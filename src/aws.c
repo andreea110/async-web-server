@@ -132,6 +132,8 @@ void connection_start_async_io(struct connection *conn)
 	conn->piocb[0] = &conn->iocb;
 	io_submit(ctx, 1, conn->piocb);
 	w_epoll_add_ptr_in(epollfd, conn->eventfd, conn);
+
+	conn->state = STATE_ASYNC_ONGOING;
 }
 
 void connection_remove(struct connection *conn)
@@ -233,6 +235,7 @@ void connection_complete_async_io(struct connection *conn)
 	 */
 	struct io_event events;
 	int n = io_getevents(ctx, 1, 1, &events, NULL);
+
 	if(n > 0) {
 	int read_bytes = events.res;
 	conn->async_read_len = read_bytes;
@@ -241,7 +244,7 @@ void connection_complete_async_io(struct connection *conn)
 	w_epoll_remove_ptr(epollfd, conn->eventfd, conn);
 	close(conn->eventfd);
 	conn->state = STATE_SENDING_DATA;
-	w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+	w_epoll_add_ptr_out(epollfd, conn->sockfd, conn);
 	}
 }
 
@@ -336,8 +339,9 @@ int connection_send_dynamic(struct connection *conn)
 	/* TODO: Read data asynchronously.
 	 * Returns 0 on success and -1 on error.
 	 */
-	//send header
-	if(conn->send_pos < conn->send_len){
+
+
+	if(conn->state == STATE_SENDING_HEADER) {
 		int ret = connection_send_data(conn);
 		if(ret < 0){
 			return -1;
@@ -345,7 +349,7 @@ int connection_send_dynamic(struct connection *conn)
 		if(conn->send_pos < conn->send_len){
 			return 0;
 		}
-		
+
 		connection_start_async_io(conn);
 		return 0;
 	}
@@ -369,7 +373,6 @@ int connection_send_dynamic(struct connection *conn)
 
 		if(conn->file_pos < conn->file_size){
 			connection_start_async_io(conn);
-			w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
 			return 0;
 		}
 		
@@ -476,6 +479,9 @@ void handle_output(struct connection *conn)
 			if(conn->send_pos == conn->send_len) {
 				conn->state = STATE_404_SENT;
 			}
+			break;
+
+		case STATE_ASYNC_ONGOING:
 			break;
 
 		case STATE_DATA_SENT:
