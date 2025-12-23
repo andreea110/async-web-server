@@ -282,6 +282,31 @@ void handle_input(struct connection *conn)
 	 */
 
 	switch (conn->state) {
+	
+		case STATE_INITIAL:
+		case STATE_RECEIVING_DATA:
+
+		receive_data(conn);
+		int ret = parse_header(conn);
+
+		if(!conn->have_path) {
+			break;
+		}
+		
+		conn->res_type = connection_get_resource_type(conn);
+		if(conn->res_type == RESOURCE_TYPE_STATIC) {
+			if(connection_open_file(conn) == 0) {
+				connection_prepare_send_reply_header(conn);
+				conn->state = STATE_SENDING_HEADER;
+				w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+				break;
+				} 
+			}
+
+		connection_prepare_send_404(conn);
+		conn->state = STATE_SENDING_404;
+		w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+		break;
 	default:
 		printf("shouldn't get here %d\n", conn->state);
 	}
@@ -329,6 +354,12 @@ void handle_client(uint32_t event, struct connection *conn)
 	/* TODO: Handle new client. There can be input and output connections.
 	 * Take care of what happened at the end of a connection.
 	 */
+	if(event & EPOLLIN) {
+		handle_input(conn);
+	}
+	if(event & EPOLLOUT) {
+		handle_output(conn);
+	}
 }
 
 int main(void)
