@@ -132,8 +132,6 @@ void connection_start_async_io(struct connection *conn)
 	conn->piocb[0] = &conn->iocb;
 	io_submit(ctx, 1, conn->piocb);
 	w_epoll_add_ptr_in(epollfd, conn->eventfd, conn);
-	conn->state = STATE_ASYNC_ONGOING;
-
 }
 
 void connection_remove(struct connection *conn)
@@ -339,7 +337,7 @@ int connection_send_dynamic(struct connection *conn)
 	 * Returns 0 on success and -1 on error.
 	 */
 	//send header
-	if(conn->state == STATE_SENDING_HEADER && conn->send_pos < conn->send_len){
+	if(conn->send_pos < conn->send_len){
 		int ret = connection_send_data(conn);
 		if(ret < 0){
 			return -1;
@@ -347,8 +345,8 @@ int connection_send_dynamic(struct connection *conn)
 		if(conn->send_pos < conn->send_len){
 			return 0;
 		}
-		// header sent, wait for async data
-		conn->state = STATE_SENDING_DATA;
+		
+		connection_start_async_io(conn);
 		return 0;
 	}
 
@@ -371,6 +369,7 @@ int connection_send_dynamic(struct connection *conn)
 
 		if(conn->file_pos < conn->file_size){
 			connection_start_async_io(conn);
+			w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
 			return 0;
 		}
 		
@@ -424,15 +423,27 @@ void handle_input(struct connection *conn)
 				conn->state = STATE_SENDING_HEADER;
 				w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
 				break;
-				} 
+			} else {
+				connection_prepare_send_404(conn);
+				conn->state = STATE_SENDING_404;
+				w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+				break;
+			}
 		}
 
 		if(conn->res_type == RESOURCE_TYPE_DYNAMIC) {
 			if(connection_open_file(conn) == 0) {
 				connection_prepare_send_reply_header(conn);
-				connection_start_async_io(conn);
+				conn->state = STATE_SENDING_HEADER;
+				w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+				
 				break;
-			} 
+			} else {
+				connection_prepare_send_404(conn);
+				conn->state = STATE_SENDING_404;
+				w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+				break;
+			}
 		}
 		break;
 	
@@ -515,7 +526,7 @@ int main(void)
 	DIE(rc < 0, "epoll_ctl");
 
 	/* Uncomment the following line for debugging. */
-	// dlog(LOG_INFO, "Server waiting for connections on port %d\n", AWS_LISTEN_PORT);
+	dlog(LOG_INFO, "Server waiting for connections on port %d\n", AWS_LISTEN_PORT);
 
 	/* server main loop */
 	while (1) {
