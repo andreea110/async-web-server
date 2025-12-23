@@ -31,6 +31,8 @@ static int epollfd;
 
 static io_context_t ctx;
 
+int connection_send_data(struct connection *conn);
+
 static int aws_on_path_cb(http_parser *p, const char *buf, size_t len)
 {
 	struct connection *conn = (struct connection *)p->data;
@@ -101,6 +103,8 @@ struct connection *connection_create(int sockfd)
 	/* TODO: Initialize connection structure on given socket. */
 	struct connection *conn = calloc(1, sizeof(struct connection));
 	conn->sockfd = sockfd;
+	conn->fd = -1;
+	conn->state = STATE_INITIAL;
 	return conn;
 }
 
@@ -115,7 +119,7 @@ void connection_remove(struct connection *conn)
 {
 	/* TODO: Remove connection handler. */
 	close(conn->sockfd);
-	if(conn->fd > 0)
+	if(conn->fd >= 0)
 		close(conn->fd);
 	free(conn);
 }
@@ -126,9 +130,14 @@ void handle_new_connection(void)
 	int connectfd;
 	struct connection *conn;
 
-
 	/* TODO: Accept new connection. */
 	connectfd = accept(listenfd, NULL, NULL);
+	if(connectfd < 0) {
+		if(errno == EAGAIN || errno == EWOULDBLOCK) {
+			return;
+		}
+		return;
+	}
 
 	/* TODO: Set socket to be non-blocking. */
 	int old_flags = fcntl(connectfd, F_GETFL, 0);
@@ -174,6 +183,12 @@ void receive_data(struct connection *conn)
 		conn->state = STATE_RECEIVING_DATA;
 		conn->recv_len += rc;
 	}
+
+	// check if was received full http request
+	if(conn->recv_len >= 4)
+		if(strstr(conn->recv_buffer, "\r\n\r\n") != NULL){
+			conn->state = STATE_REQUEST_RECEIVED;
+		}
 
 }
 
@@ -242,10 +257,17 @@ enum connection_state connection_send_static(struct connection *conn)
 		}
 	}
 	ssize_t ret = sendfile(conn->sockfd, conn->fd, 
-		&conn->file_pos, conn->file_size - conn->file_pos);
+		(off_t *)&conn->file_pos, conn->file_size - conn->file_pos);
+
+	if(ret < 0){
+		if(errno == EAGAIN || errno == EWOULDBLOCK){
+			return STATE_SENDING_DATA;
+		}
+		return STATE_CONNECTION_CLOSED;
+	}
 
 	if(ret >= 0){
-		if(conn->file_pos == conn->file_size){
+		if(conn->file_pos >= conn->file_size){
 			return STATE_DATA_SENT;
 		}
 		return STATE_SENDING_DATA;
@@ -299,13 +321,29 @@ void handle_input(struct connection *conn)
 		case STATE_RECEIVING_DATA:
 
 		receive_data(conn);
-		int ret = parse_header(conn);
 
-		if(!conn->have_path) {
+		if(conn->state != STATE_REQUEST_RECEIVED) {
+			break;
+		}
+
+		int ret = parse_header(conn);
+		if(ret < 0) {
+			connection_prepare_send_404(conn);
+			conn->state = STATE_SENDING_404;
+			w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
 			break;
 		}
 		
 		conn->res_type = connection_get_resource_type(conn);
+		if(conn->res_type == RESOURCE_TYPE_NONE) {
+			connection_prepare_send_404(conn);
+			conn->state = STATE_SENDING_404;
+			w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
+			break;
+		}
+
+		
+		
 		if(conn->res_type == RESOURCE_TYPE_STATIC) {
 			if(connection_open_file(conn) == 0) {
 				connection_prepare_send_reply_header(conn);
@@ -313,7 +351,7 @@ void handle_input(struct connection *conn)
 				w_epoll_update_ptr_out(epollfd, conn->sockfd, conn);
 				break;
 				} 
-			}
+		}
 
 		connection_prepare_send_404(conn);
 		conn->state = STATE_SENDING_404;
@@ -332,11 +370,6 @@ void handle_output(struct connection *conn)
 
 	switch (conn->state) {
 		case STATE_SENDING_HEADER:
-			connection_send_data(conn);
-			if(conn->send_pos == conn->send_len)
-				conn->state = STATE_SENDING_DATA;
-			break;
-
 		case STATE_SENDING_DATA:
 			if(conn->res_type == RESOURCE_TYPE_STATIC)
 				conn->state = connection_send_static(conn);
@@ -351,8 +384,7 @@ void handle_output(struct connection *conn)
 
 		case STATE_DATA_SENT:
 		case STATE_404_SENT:
-			w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
-			connection_remove(conn);
+			conn->state = STATE_CONNECTION_CLOSED;
 			break;
 
 	default:
@@ -372,6 +404,11 @@ void handle_client(uint32_t event, struct connection *conn)
 	if(event & EPOLLOUT) {
 		handle_output(conn);
 	}
+	
+	if(conn->state == STATE_CONNECTION_CLOSED) {
+		w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
+		connection_remove(conn);
+	}
 }
 
 int main(void)
@@ -389,7 +426,7 @@ int main(void)
 	listenfd = tcp_create_listener(AWS_LISTEN_PORT, DEFAULT_LISTEN_BACKLOG);
 
 	/* TODO: Add server socket to epoll object*/
-	rc = w_epoll_add_fd_in(epollfd, listenfd);
+	rc = w_epoll_add_ptr_in(epollfd, listenfd, NULL);
 	DIE(rc < 0, "epoll_ctl");
 
 	/* Uncomment the following line for debugging. */
@@ -406,7 +443,7 @@ int main(void)
 		 *   - new connection requests (on server socket)
 		 *   - socket communication (on connection sockets)
 		 */
-		if(rev.data.fd == listenfd){
+		if(rev.data.ptr == NULL){
 			handle_new_connection();
 		} else {
 			handle_client(rev.events, (struct connection *)rev.data.ptr);
