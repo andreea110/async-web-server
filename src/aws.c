@@ -99,7 +99,7 @@ static enum resource_type connection_get_resource_type(struct connection *conn)
 struct connection *connection_create(int sockfd)
 {
 	/* TODO: Initialize connection structure on given socket. */
-	struct connection *conn = calloc(1, sizeof(struct conn *));
+	struct connection *conn = calloc(1, sizeof(struct connection));
 	conn->sockfd = sockfd;
 	return conn;
 }
@@ -114,6 +114,10 @@ void connection_start_async_io(struct connection *conn)
 void connection_remove(struct connection *conn)
 {
 	/* TODO: Remove connection handler. */
+	close(conn->sockfd);
+	if(conn->fd > 0)
+		close(conn->fd);
+	free(conn);
 }
 
 void handle_new_connection(void)
@@ -147,13 +151,21 @@ void receive_data(struct connection *conn)
 	/* TODO: Receive message on socket.
 	 * Store message in recv_buffer in struct connection.
 	 */
-	char addr = conn->recv_buffer + conn->recv_len;
+	char *addr = conn->recv_buffer + conn->recv_len;
 
 	int len = BUFSIZ - conn->recv_len;
 
 	int rc = recv(conn->sockfd, addr, len, 0);
 
-	if(rc <= 0){
+	if(rc == 0){
+		conn->state = STATE_CONNECTION_CLOSED;
+		return;
+	}
+
+	if(rc < 0){
+		if(errno == EAGAIN || errno == EWOULDBLOCK){
+			return;
+		}
 		conn->state = STATE_CONNECTION_CLOSED;
 		return;
 	}
