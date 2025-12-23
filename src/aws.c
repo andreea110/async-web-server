@@ -61,6 +61,17 @@ static void connection_prepare_send_reply_header(struct connection *conn)
 static void connection_prepare_send_404(struct connection *conn)
 {
 	/* TODO: Prepare the connection buffer to send the 404 header. */
+	char buff[BUFSIZ];
+	sprintf(buff, "HTTP/1.1 404 Not Found\r\n"
+	"Content-Length: 0\r\n"
+	"Connection: close\r\n"
+	"\r\n");
+
+	int len = strlen(buff);
+	memcpy(conn->send_buffer, buff, len);
+	conn->send_pos = 0;
+	conn->send_len = len;
+
 }
 
 static enum resource_type connection_get_resource_type(struct connection *conn)
@@ -283,6 +294,30 @@ void handle_output(struct connection *conn)
 	 */
 
 	switch (conn->state) {
+		case STATE_SENDING_HEADER:
+			connection_send_data(conn);
+			if(conn->send_pos == conn->send_len)
+				conn->state = STATE_SENDING_DATA;
+			break;
+
+		case STATE_SENDING_DATA:
+			if(conn->res_type == RESOURCE_TYPE_STATIC)
+				conn->state = connection_send_static(conn);
+			break;
+
+		case STATE_SENDING_404:
+			connection_send_data(conn);
+			if(conn->send_pos == conn->send_len) {
+				conn->state = STATE_404_SENT;
+			}
+			break;
+
+		case STATE_DATA_SENT:
+		case STATE_404_SENT:
+			w_epoll_remove_ptr(epollfd, conn->sockfd, conn);
+			connection_remove(conn);
+			break;
+
 	default:
 		ERR("Unexpected state\n");
 		exit(1);
