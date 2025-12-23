@@ -45,6 +45,17 @@ static int aws_on_path_cb(http_parser *p, const char *buf, size_t len)
 static void connection_prepare_send_reply_header(struct connection *conn)
 {
 	/* TODO: Prepare the connection buffer to send the reply header. */
+	char buff[BUFSIZ];
+	sprintf(buff, "HTTP/1.1 200 OK\r\n"
+	"Content-Length: %ld\r\n"
+	"Connection: close\r\n"
+	"\r\n",
+	conn->file_size);
+
+	int len = strlen(buff);
+	memcpy(conn->send_buffer, buff, len);
+	conn->send_pos = 0;
+	conn->send_len = len;
 }
 
 static void connection_prepare_send_404(struct connection *conn)
@@ -181,6 +192,17 @@ int parse_header(struct connection *conn)
 		.on_headers_complete = 0,
 		.on_message_complete = 0
 	};
+
+	http_parser *parser = &conn->request_parser;
+	size_t ret = http_parser_execute(parser,
+		&settings_on_path,
+		conn->recv_buffer,
+		conn->recv_len);
+
+	if(ret != conn->recv_len){
+		return -1;
+	}
+
 	return 0;
 }
 
