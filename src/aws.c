@@ -77,7 +77,6 @@ static void connection_prepare_send_404(struct connection *conn)
 	memcpy(conn->send_buffer, buff, len);
 	conn->send_pos = 0;
 	conn->send_len = len;
-
 }
 
 static enum resource_type connection_get_resource_type(struct connection *conn)
@@ -216,7 +215,6 @@ void receive_data(struct connection *conn)
 	if (conn->recv_len >= 4)
 		if (strstr(conn->recv_buffer, "\r\n\r\n") != NULL)
 			conn->state = STATE_REQUEST_RECEIVED;
-
 }
 
 int connection_open_file(struct connection *conn)
